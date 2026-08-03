@@ -1,0 +1,91 @@
+# Dependencies
+node_modules/
+
+# Frontend build output
+dist/
+dist-ssr/
+.vite/
+
+# Rust / Tauri build output
+src-tauri/target/
+target/
+src-tauri/gen/
+
+# Installers, bundles and archives
+*.exe
+*.msi
+*.msix
+*.app
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+*.7z
+*.zip
+*.tar
+*.tar.gz
+
+# Fartales user data — never commit personal notes or attachments
+*.fartales
+*.fartales-data
+notes.fartales-data
+reminders.fartales-data
+attachments/
+fartales/
+com.fartales/
+AppData/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Secrets, signing keys and local environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.cer
+*.crt
+*.keystore
+*.jks
+
+# Logs and diagnostics
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Tests, caches and temporary files
+coverage/
+.nyc_output/
+.cache/
+.tmp/
+tmp/
+*.tmp
+*.temp
+*.bak
+*.orig
+
+# Editors and operating systems
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Local-only project files
+*.local
+changed-files.list
