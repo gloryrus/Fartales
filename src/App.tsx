@@ -70,8 +70,13 @@ let internalStorageRootPromise: Promise<string> | null = null;
 function internalStorageRoot(): Promise<string> {
   if (!internalStorageRootPromise) {
     internalStorageRootPromise = (async () => {
-      const oldAppRoot = await appDataDir();
-      const root = await join(await dirname(oldAppRoot), "fartales");
+      let root: string;
+      try {
+        root = await invoke<string>("portable_storage_root");
+      } catch {
+        const oldAppRoot = await appDataDir();
+        root = await join(await dirname(oldAppRoot), "fartales");
+      }
       await invoke("allow_storage_path", { path: root });
       await mkdir(root, { recursive: true });
       return root;
@@ -320,6 +325,7 @@ type Reminder = {
   minute?: number | null;
   createdAt?: number;
   manualOrder?: number;
+  repeatDays?: number;
   done?: boolean;
 };
 
@@ -884,6 +890,11 @@ function sanitizeReminder(raw: any, noteIds: Set<string>): Reminder | null {
     year,
     month,
     day,
+    hour: Number.isInteger(raw.hour) && raw.hour >= 0 && raw.hour <= 23 ? raw.hour : null,
+    minute: Number.isInteger(raw.minute) && raw.minute >= 0 && raw.minute <= 59 ? raw.minute : null,
+    createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : undefined,
+    manualOrder: Number.isFinite(raw.manualOrder) ? raw.manualOrder : undefined,
+    repeatDays: Number.isInteger(raw.repeatDays) && raw.repeatDays > 0 && raw.repeatDays <= 3650 ? raw.repeatDays : undefined,
     done: !!raw.done,
   };
 }
@@ -1141,13 +1152,15 @@ function openAppDatePicker(
     day: number;
     hour?: number | null;
     minute?: number | null;
+    repeatDays?: number;
   },
   onSelect: (
     year: number,
     month: number,
     day: number,
     hour: number | null,
-    minute: number | null
+    minute: number | null,
+    repeatDays?: number
   ) => void
 ) {
   closeActiveDatePicker?.();
@@ -1240,13 +1253,27 @@ function openAppDatePicker(
     ];
   };
   timeRow.append(timeLabel, timeInput);
+  const repeatRow = document.createElement("label");
+  repeatRow.className = "date-picker-repeat";
+  const repeatText = document.createElement("span");
+  repeatText.textContent = "Повторять";
+  const repeatSelect = document.createElement("select");
+  repeatSelect.className = "date-picker-repeat-select";
+  [[0, "Не повторять"], [1, "Каждый день"], [2, "Каждые 2 дня"], [3, "Каждые 3 дня"], [7, "Каждую неделю"], [14, "Каждые 2 недели"], [30, "Каждые 30 дней"]].forEach(([value, label]) => {
+    const option = document.createElement("option");
+    option.value = String(value);
+    option.textContent = String(label);
+    repeatSelect.appendChild(option);
+  });
+  repeatSelect.value = String(initial.repeatDays ?? 0);
+  repeatRow.append(repeatText, repeatSelect);
   const applyButton = document.createElement("button");
   applyButton.type = "button";
   applyButton.className = "date-picker-apply attach-btn";
   applyButton.textContent = "Готово";
   footer.append(applyButton);
 
-  popover.append(header, weekdays, days, timeRow, footer);
+  popover.append(header, weekdays, days, timeRow, repeatRow, footer);
   document.body.appendChild(popover);
 
   let closed = false;
@@ -1363,7 +1390,8 @@ function openAppDatePicker(
       selectedMonth,
       selectedDay,
       pickedHour,
-      pickedMinute
+      pickedMinute,
+      Number(repeatSelect.value) || undefined
     );
     close();
   };
@@ -1396,6 +1424,7 @@ function CalChip(props: {
   day: number;
   hour?: number | null;
   minute?: number | null;
+  repeatDays?: number;
   hints: boolean;
   onChangeDate: (
     id: string,
@@ -1403,7 +1432,8 @@ function CalChip(props: {
     m: number,
     d: number,
     hour: number | null,
-    minute: number | null
+    minute: number | null,
+    repeatDays?: number
   ) => void;
 }) {
   return (
@@ -1421,9 +1451,10 @@ function CalChip(props: {
             day: props.day,
             hour: props.hour ?? null,
             minute: props.minute ?? null,
+            repeatDays: props.repeatDays,
           },
-          (year, month, day, hour, minute) =>
-            props.onChangeDate(props.reminderId, year, month, day, hour, minute)
+          (year, month, day, hour, minute, repeatDays) =>
+            props.onChangeDate(props.reminderId, year, month, day, hour, minute, repeatDays)
         );
       }}
     >
@@ -1870,6 +1901,7 @@ let dragPayload: DragFrag[] | null = null;
 // последняя известная позиция курсора в текстовом блоке (для кнопки «+»):
 // какой блок и в какой строке был курсор
 let activeTextCaret: { blockId: string; line: number } | null = null;
+let activeTextSelection: { blockId: string; start: number; end: number } | null = null;
 // строка, в которую нужно вернуть курсор после добавления чекбокса/календаря
 // через кнопку «+» (иначе при пересборке DOM курсор теряется/перескакивает)
 let pendingTextCaret: { blockId: string; lineId: string } | null = null;
@@ -2083,7 +2115,8 @@ function renderParas(
     m: number,
     d: number,
     hour: number | null,
-    minute: number | null
+    minute: number | null,
+    repeatDays?: number
   ) => void,
   onOpenNote: (noteId: string) => void,
   noteTitleById: Map<string, string>,
@@ -2166,15 +2199,16 @@ function renderParas(
             day: r.day,
             hour: r.hour ?? null,
             minute: r.minute ?? null,
+            repeatDays: r.repeatDays,
           },
-          (year, month, day, hour, minute) =>
-            onChangeDate(r.id, year, month, day, hour, minute)
+          (year, month, day, hour, minute, repeatDays) =>
+            onChangeDate(r.id, year, month, day, hour, minute, repeatDays)
         );
       });
       span.appendChild(chip);
     }
 
-    // остальной текст со встроенными ссылками на заметки
+    // остальной текст со встроенными ссылкам�� на заметки
     const rest = l.text.slice(wsLen);
     if (rest === "") {
       // пустая строка со значком (чекбокс/календарь): ставим нулевой
@@ -2339,7 +2373,8 @@ function TextBlock(props: {
     m: number,
     d: number,
     hour: number | null,
-    minute: number | null
+    minute: number | null,
+    repeatDays?: number
   ) => void;
   onOpenNote: (noteId: string) => void;
   noteTitleById: Map<string, string>;
@@ -2599,6 +2634,27 @@ function TextBlock(props: {
         if (root.contains(r.startContainer) || root.contains(r.endContainer))
           range = r;
       }
+      // Нередактируемые значки образуют одну атомарную группу: каретка
+      // не должна останавливаться между чекбоксом, календарём и маркером.
+      const collapsed = window.getSelection();
+      if (collapsed?.isCollapsed && collapsed.rangeCount) {
+        const caretRange = collapsed.getRangeAt(0);
+        const host = caretRange.startContainer;
+        if (host instanceof Element) {
+          const offset = caretRange.startOffset;
+          const before = host.childNodes[offset - 1];
+          const after = host.childNodes[offset];
+          const isMarker = (node: Node | undefined) =>
+            node instanceof Element && node.matches(".todo-check-inline, .cal-chip-inline, .bullet-inline");
+          if (isMarker(before) && isMarker(after)) {
+            const normalized = document.createRange();
+            normalized.setStartAfter(after!);
+            normalized.collapse(true);
+            collapsed.removeAllRanges();
+            collapsed.addRange(normalized);
+          }
+        }
+      }
       // запоминаем позицию курсора в этом блоке для кнопки «+»
       if (root.contains(document.activeElement)) {
         const c = readCaret(root);
@@ -2607,6 +2663,10 @@ function TextBlock(props: {
             blockId: propsRef.current.blockId,
             line: c.para,
           };
+        const selectedLines = readSelectionRange(root);
+        activeTextSelection = selectedLines
+          ? { blockId: propsRef.current.blockId, start: selectedLines.sp, end: selectedLines.ep }
+          : null;
       }
       root
         .querySelectorAll<HTMLElement>(
@@ -2710,7 +2770,7 @@ function TextBlock(props: {
         });
     });
     const caret = readCaret(root);
-    // На строках со значками браузер иногда вставляет набранный текст перед
+    // На строках со значками браузер иногда вставляет на��ранный текст перед
     // contentEditable=false чекбоксом/календарём. В модели это выглядит как
     // удаление отступа/перенос текста в начало строки. Если такое случилось,
     // возвращаем ведущие табы/пробелы на место и переносим новый текст с
@@ -4039,6 +4099,7 @@ function NoteEditor(props: {
                             day={linkedTodo.day}
                             hour={linkedTodo.hour ?? null}
                             minute={linkedTodo.minute ?? null}
+                            repeatDays={linkedTodo.repeatDays}
                             hints={hints}
                             onChangeDate={api.setReminderDate}
                           />
@@ -4149,6 +4210,7 @@ function NoteEditor(props: {
                         day={linkedTodo.day}
                         hour={linkedTodo.hour ?? null}
                         minute={linkedTodo.minute ?? null}
+                        repeatDays={linkedTodo.repeatDays}
                         hints={hints}
                         onChangeDate={api.setReminderDate}
                       />
@@ -4614,6 +4676,7 @@ type CalReminder = {
   minute?: number | null;
   createdAt?: number;
   manualOrder?: number;
+  repeatDays?: number;
   kind: "text" | "todo";
   done: boolean;
 };
@@ -4671,7 +4734,8 @@ function CalendarView(props: {
     m: number,
     d: number,
     hour: number | null,
-    minute: number | null
+    minute: number | null,
+    repeatDays?: number
   ) => void;
   onPlace: (
     reminderId: string,
@@ -5394,6 +5458,8 @@ function App() {
   const [theme, setTheme] = useState<Theme>("system");
   const maxBtnRef = useRef<HTMLButtonElement>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [startupEnabled, setStartupEnabled] = useState(false);
+  const [startupBusy, setStartupBusy] = useState(false);
   const [view, setView] = useState<ViewTab>(INITIAL_SESSION.view);
   const [openTabs, setOpenTabs] = useState<string[]>(INITIAL_SESSION.openTabs);
   // вкладки из прошлого сеанса сверяем с загруженными заметками один раз
@@ -5742,14 +5808,46 @@ function App() {
   }
 
   useEffect(() => {
-    localStorage.removeItem("notesPath");
-    const savedTheme = localStorage.getItem("theme");
-    if (["light", "dark", "system"].includes(savedTheme ?? ""))
-      setTheme(savedTheme as Theme);
-    else localStorage.removeItem("theme");
-    // если включена защита паролем — ждём ввода пароля на экране блокировки
-    if (hasPasswordFlag()) return;
-    loadNotesWith(null);
+    let cancelled = false;
+    void (async () => {
+      localStorage.removeItem("notesPath");
+      try {
+        const root = await activeStorageRoot();
+        const settingsPath = await join(root, "settings.fartales.json");
+        if (await exists(settingsPath)) {
+          const saved = JSON.parse(await readTextFile(settingsPath));
+          if (["light", "dark", "system"].includes(saved?.theme)) {
+            localStorage.setItem("theme", saved.theme);
+            setTheme(saved.theme as Theme);
+          }
+          if (typeof saved?.hintsEnabled === "boolean") setHintsEnabled(saved.hintsEnabled);
+          if (Number.isFinite(saved?.sidebarWidth)) setSidebarWidth(Math.min(520, Math.max(170, saved.sidebarWidth)));
+          if (Number.isFinite(saved?.splitRatio)) setSplitRatio(Math.min(.75, Math.max(.25, saved.splitRatio)));
+          if (saved?.passwordEnabled === true) localStorage.setItem("passwordEnabled", "1");
+          if (typeof saved?.encCheck === "string") localStorage.setItem("encCheck", saved.encCheck);
+          if (saved?.session && typeof saved.session === "object") {
+            localStorage.setItem(SESSION_KEY, JSON.stringify(saved.session));
+            const session = readSessionState();
+            setOpenTabs(session.openTabs);
+            setActiveId(session.activeId);
+            setSecondaryId(session.secondaryId);
+            setView(session.view);
+          }
+        }
+      } catch (error) {
+        console.warn("Не удалось восстановить настройки из файла:", error);
+      }
+      if (cancelled) return;
+      const savedTheme = localStorage.getItem("theme");
+      if (["light", "dark", "system"].includes(savedTheme ?? "")) setTheme(savedTheme as Theme);
+      if (hasPasswordFlag()) {
+        setPasswordEnabled(true);
+        setLocked(true);
+        return;
+      }
+      await loadNotesWith(null);
+    })();
+    return () => { cancelled = true; };
   }, []);
 
   // сохранение заметок (с задержкой, чтобы не шифровать на каждое нажатие клавиши)
@@ -6231,6 +6329,42 @@ function App() {
   }, []);
 
   useEffect(() => {
+    void invoke<boolean>("startup_is_enabled")
+      .then(setStartupEnabled)
+      .catch(() => setStartupEnabled(false));
+  }, []);
+
+  async function toggleStartup() {
+    if (startupBusy) return;
+    const next = !startupEnabled;
+    setStartupBusy(true);
+    try {
+      await invoke("set_startup_enabled", { enabled: next });
+      setStartupEnabled(next);
+    } catch (error) {
+      console.error("Не удалось изменить автозапуск:", error);
+      alert("Не удалось изменить автозапуск.");
+    } finally {
+      setStartupBusy(false);
+    }
+  }
+
+  // Резервная копия настроек лежит рядом с заметками. WebView localStorage
+  // остаётся быстрым источником, а файл переживает переустановку оболочки.
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void activeStorageRoot().then(async (root) => {
+        await writeTextFile(await join(root, "settings.fartales.json"), JSON.stringify({
+          theme, hintsEnabled, sidebarWidth, splitRatio, session: readSessionState(),
+          passwordEnabled, encCheck: localStorage.getItem("encCheck")
+        }, null, 2));
+      }).catch((error) => console.error("Не удалось сохранить настройки:", error));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [theme, hintsEnabled, sidebarWidth, splitRatio, openTabs, activeId, secondaryId, view, storagePath]);
+
+  useEffect(() => {
     localStorage.setItem("theme", theme);
     const resolved =
       theme === "system"
@@ -6361,6 +6495,7 @@ function App() {
         minute: r.minute ?? null,
         createdAt: r.createdAt,
         manualOrder: r.manualOrder,
+        repeatDays: r.repeatDays,
         kind,
         done,
       };
@@ -6396,6 +6531,17 @@ function App() {
         due.push(r);
       }
       if (!due.length) return;
+      const recurring = due.filter((item) => item.repeatDays && item.repeatDays > 0);
+      if (recurring.length) {
+        const nextById = new Map(recurring.map((item) => {
+          const next = new Date(item.year, item.month, item.day + (item.repeatDays ?? 0));
+          return [item.id, next] as const;
+        }));
+        setReminders((prev) => prev.map((item) => {
+          const next = nextById.get(item.id);
+          return next ? { ...item, year: next.getFullYear(), month: next.getMonth(), day: next.getDate(), done: false } : item;
+        }));
+      }
       setAlerts((prev) => [
         ...prev.filter((item) => !due.some((d) => d.id === item.id)),
         ...due,
@@ -8347,6 +8493,59 @@ function App() {
     const b = note?.blocks.find((x) => x.id === blockId);
     if (!b || b.type !== "text") return;
 
+    // Если выделено несколько абзацев, применяем выбранный тип ко всем сразу.
+    const selected = activeTextSelection?.blockId === blockId
+      ? activeTextSelection
+      : null;
+    if (selected && selected.end > selected.start) {
+      const first = Math.max(0, selected.start);
+      const last = Math.min(b.lines.length - 1, selected.end);
+      const targetIds = new Set(b.lines.slice(first, last + 1).map((line) => line.id));
+      if (kind === "calendar") {
+        const now = new Date();
+        const created: Reminder[] = [];
+        const calendarByLine = new Map<string, string>();
+        for (const line of b.lines.slice(first, last + 1)) {
+          if (line.calendarId) continue;
+          const id = crypto.randomUUID();
+          calendarByLine.set(line.id, id);
+          created.push({
+            id, noteId, blockId, lineId: line.id, kind: "text",
+            text: stripInitialLogicalTabs(line.text).trim() || "Напоминание",
+            year: now.getFullYear(), month: now.getMonth(), day: now.getDate(),
+            createdAt: Date.now() + created.length, done: line.checked ?? false,
+          });
+        }
+        if (!created.length) return;
+        updateBlocks(noteId, (blocks) => blocks.map((block) =>
+          block.id === blockId && block.type === "text"
+            ? { ...block, lines: block.lines.map((line) =>
+                calendarByLine.has(line.id)
+                  ? { ...line, calendarId: calendarByLine.get(line.id) }
+                  : line) }
+            : block));
+        setReminders((prev) => [...prev, ...created]);
+        return;
+      }
+      const reminderDoneById = new Map(reminders.map((item) => [item.id, !!item.done]));
+      const newLines = b.lines.map((line) => {
+        if (!targetIds.has(line.id)) return line;
+        if (kind === "list") return {
+          ...line,
+          bullet: undefined,
+          checked: line.checked ?? (line.calendarId ? reminderDoneById.get(line.calendarId) ?? false : false),
+        };
+        return { ...line, bullet: true, checked: undefined, calendarId: undefined };
+      });
+      if (kind === "bullet") {
+        const removedIds = new Set(b.lines.slice(first, last + 1).flatMap((line) => line.calendarId ? [line.calendarId] : []));
+        if (removedIds.size) setReminders((prev) => prev.filter((item) => !removedIds.has(item.id)));
+      }
+      updateBlocks(noteId, (blocks) => blocks.map((block) =>
+        block.id === blockId && block.type === "text" ? { ...block, lines: newLines } : block));
+      return;
+    }
+
     // где находится курсор в этом блоке (если он тут вообще есть)
     const caretLine =
       activeTextCaret && activeTextCaret.blockId === blockId
@@ -8660,6 +8859,7 @@ function App() {
         day: source?.day ?? now.getDate(),
         hour: source?.hour ?? null,
         minute: source?.minute ?? null,
+        repeatDays: source?.repeatDays,
         createdAt: Date.now(),
         done: checked ?? source?.done ?? false,
       };
@@ -8675,7 +8875,8 @@ function App() {
     month: number,
     day: number,
     hour: number | null = null,
-    minute: number | null = null
+    minute: number | null = null,
+    repeatDays?: number
   ) {
     setReminders((prev) =>
       prev.map((r) =>
@@ -8687,6 +8888,7 @@ function App() {
               day,
               hour,
               minute,
+              repeatDays,
               // При переносе в другой день ручной индекс сбрасывается.
               // Если новый день уже перемешан, undefined ставит элемент в конец.
               manualOrder:
@@ -9287,11 +9489,26 @@ function App() {
               </div>
             </div>
             <div className="setting-row">
+              <label>Запуск вместе с Windows</label>
+              <div className="path-display">
+                Автозапуск отображается в разделе «Автозагрузка приложений» Диспетчера задач и может быть отключён там или здесь.
+              </div>
+              <div className="theme-options">
+                <button
+                  className={"theme-btn" + (startupEnabled ? " active" : "")}
+                  disabled={startupBusy}
+                  onClick={() => void toggleStartup()}
+                >
+                  {startupBusy ? "Подождите…" : startupEnabled ? "Включён" : "Выключен"}
+                </button>
+              </div>
+            </div>
+            <div className="setting-row">
               <label>Рабочее хранилище</label>
               <div className="storage-location-kind">
                 {storagePath
                   ? "Выбранная папка для заметок и вложений"
-                  : "Внутренняя папка приложения"}
+                  : "Папка FartalesData рядом с приложением"}
               </div>
               <div className="path-display">
                 {storagePath ?? internalStoragePath ?? "Определение пути…"}

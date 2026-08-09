@@ -2394,3 +2394,33 @@ textarea {
   background: #242424;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
 }
+
+
+/* Исправления поведения элементов управления */
+.note-tabs, .note-tab, .note-tab:active, .note-tab.dragging,
+.note-tab-title { cursor: default; }
+.block-controls {
+  position: sticky;
+  top: 8px;
+  z-index: 12;
+}
+.title-bar-controls { transform: translateY(-1px); }
+.date-picker-repeat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  color: var(--text);
+  font-size: 13px;
+}
+.date-picker-repeat-select {
+  min-width: 150px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--editor-bg);
+  color: var(--text);
+  padding: 6px 8px;
+  outline: none;
+}
+.date-picker-repeat-select:focus { border-color: var(--accent); }

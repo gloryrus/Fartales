@@ -324,6 +324,32 @@ fn allow_storage_path(app: tauri::AppHandle, path: String) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn ensure_single_instance() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    let mutex_name: Vec<u16> = "Local\\Fartales.SingleInstance.v1\0".encode_utf16().collect();
+    unsafe {
+        let handle = CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr()));
+        if handle.is_err() { return true; }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let title: Vec<u16> = "Fartales\0".encode_utf16().collect();
+            if let Ok(window) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
+                if !window.is_invalid() {
+                    let _ = ShowWindow(window, SW_RESTORE);
+                    let _ = SetForegroundWindow(window);
+                }
+            }
+            return false;
+        }
+        // Mutex должен жить до завершения процесса.
+        std::mem::forget(handle);
+        true
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
