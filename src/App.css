@@ -140,6 +140,13 @@ html,
   overflow: hidden;
   user-select: none;
 }
+.app.window-maximized {
+  /* WM_NCCALCSIZE оставляет невидимую resize-рамку за краями монитора. */
+  padding: 7px;
+}
+.app.window-maximized .resize-handle {
+  display: none;
+}
 .app-body {
   flex: 1;
   min-height: 0;
@@ -906,6 +913,16 @@ textarea {
 .app-check-input:focus-visible + .app-check-box {
   outline: 2px solid var(--selection-ring);
   outline-offset: 2px;
+}
+.app-check-wrap.aggregate-only,
+.todo-check-inline.aggregate-only {
+  opacity: 0.72;
+  cursor: default;
+}
+.app-check-wrap.aggregate-only .app-check-input,
+.app-check-wrap.aggregate-only .app-check-box,
+.todo-check-inline.aggregate-only {
+  cursor: default;
 }
 .todo-check-control {
   margin-top: 5px;
@@ -2404,7 +2421,6 @@ textarea {
   top: 8px;
   z-index: 12;
 }
-.title-bar-controls { transform: translateY(-1px); }
 .date-picker-repeat {
   display: flex;
   align-items: center;
@@ -2414,13 +2430,38 @@ textarea {
   color: var(--text);
   font-size: 13px;
 }
-.date-picker-repeat-select {
-  min-width: 150px;
+.date-picker-repeat-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+}
+.date-picker-repeat-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.date-picker-repeat-input {
+  width: 70px;
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--editor-bg);
   color: var(--text);
   padding: 6px 8px;
   outline: none;
+  font: inherit;
+  text-align: right;
 }
-.date-picker-repeat-select:focus { border-color: var(--accent); }
+.date-picker-repeat-input:disabled {
+  opacity: 0.45;
+}
+.date-picker-repeat-input:not(:disabled):focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--selection-bg);
+}
+.date-picker-repeat-unit {
+  color: var(--muted);
+  font-size: 12px;
+}

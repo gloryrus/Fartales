@@ -326,6 +326,7 @@ type Reminder = {
   createdAt?: number;
   manualOrder?: number;
   repeatDays?: number;
+  completedOccurrences?: string[];
   done?: boolean;
 };
 
@@ -369,6 +370,28 @@ function pad2(value: number): string {
   return String(Math.trunc(value)).padStart(2, "0");
 }
 
+function occurrenceDateKey(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, "0")}-${pad2(month + 1)}-${pad2(day)}`;
+}
+
+function parseOccurrenceDateKey(
+  value: string
+): { year: number; month: number; day: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month ||
+    date.getUTCDate() !== day
+  )
+    return null;
+  return { year, month, day };
+}
+
 function fmtChipDate(
   month: number,
   day: number,
@@ -388,6 +411,11 @@ function fmtReminderTime(
   if (typeof hour === "number" && typeof minute === "number")
     return `${pad2(hour)}:${pad2(minute)}`;
   return null;
+}
+
+function fmtRepeatShort(repeatDays?: number): string {
+  if (!Number.isInteger(repeatDays) || (repeatDays ?? 0) <= 0) return "";
+  return repeatDays === 1 ? " · ↻ ежедневно" : ` · ↻ ${repeatDays} дн.`;
 }
 
 // Момент срабатывания напоминания со временем.
@@ -489,7 +517,10 @@ type EditorApi = {
     id: string,
     year: number,
     month: number,
-    day: number
+    day: number,
+    hour: number | null,
+    minute: number | null,
+    repeatDays?: number
   ) => void;
 };
 
@@ -879,6 +910,16 @@ function sanitizeReminder(raw: any, noteIds: Set<string>): Reminder | null {
     !Number.isInteger(month) || month < 0 || month > 11 ||
     !Number.isInteger(day) || day < 1 || day > 31
   ) return null;
+  const completedOccurrences: string[] = Array.isArray(raw.completedOccurrences)
+    ? Array.from(
+        new Set<string>(
+          raw.completedOccurrences.filter(
+            (value: unknown): value is string =>
+              typeof value === "string" && parseOccurrenceDateKey(value) !== null
+          )
+        )
+      ).slice(0, 50_000)
+    : [];
   return {
     id: raw.id,
     noteId: raw.noteId,
@@ -895,6 +936,8 @@ function sanitizeReminder(raw: any, noteIds: Set<string>): Reminder | null {
     createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : undefined,
     manualOrder: Number.isFinite(raw.manualOrder) ? raw.manualOrder : undefined,
     repeatDays: Number.isInteger(raw.repeatDays) && raw.repeatDays > 0 && raw.repeatDays <= 3650 ? raw.repeatDays : undefined,
+    completedOccurrences:
+      completedOccurrences.length > 0 ? completedOccurrences : undefined,
     done: !!raw.done,
   };
 }
@@ -1253,20 +1296,45 @@ function openAppDatePicker(
     ];
   };
   timeRow.append(timeLabel, timeInput);
-  const repeatRow = document.createElement("label");
+  const repeatRow = document.createElement("div");
   repeatRow.className = "date-picker-repeat";
+  const repeatToggleLabel = document.createElement("label");
+  repeatToggleLabel.className = "date-picker-repeat-toggle";
+  const repeatToggle = document.createElement("input");
+  repeatToggle.type = "checkbox";
+  repeatToggle.className = "app-check-input";
+  const repeatMark = document.createElement("span");
+  repeatMark.className = "app-check-box";
   const repeatText = document.createElement("span");
-  repeatText.textContent = "Повторять";
-  const repeatSelect = document.createElement("select");
-  repeatSelect.className = "date-picker-repeat-select";
-  [[0, "Не повторять"], [1, "Каждый день"], [2, "Каждые 2 дня"], [3, "Каждые 3 дня"], [7, "Каждую неделю"], [14, "Каждые 2 недели"], [30, "Каждые 30 дней"]].forEach(([value, label]) => {
-    const option = document.createElement("option");
-    option.value = String(value);
-    option.textContent = String(label);
-    repeatSelect.appendChild(option);
+  repeatText.textContent = "Повторять каждые";
+  repeatToggleLabel.append(repeatToggle, repeatMark, repeatText);
+  const repeatControls = document.createElement("div");
+  repeatControls.className = "date-picker-repeat-controls";
+  const repeatInput = document.createElement("input");
+  repeatInput.type = "number";
+  repeatInput.inputMode = "numeric";
+  repeatInput.min = "1";
+  repeatInput.max = "3650";
+  repeatInput.step = "1";
+  repeatInput.className = "date-picker-repeat-input";
+  const initialRepeatDays =
+    Number.isInteger(initial.repeatDays) && (initial.repeatDays ?? 0) > 0
+      ? Math.min(3650, initial.repeatDays as number)
+      : 1;
+  repeatToggle.checked = Number.isInteger(initial.repeatDays) && (initial.repeatDays ?? 0) > 0;
+  repeatInput.value = String(initialRepeatDays);
+  repeatInput.disabled = !repeatToggle.checked;
+  repeatToggle.addEventListener("change", () => {
+    repeatInput.disabled = !repeatToggle.checked;
+    if (repeatToggle.checked) {
+      repeatInput.focus();
+    }
   });
-  repeatSelect.value = String(initial.repeatDays ?? 0);
-  repeatRow.append(repeatText, repeatSelect);
+  const repeatUnit = document.createElement("span");
+  repeatUnit.className = "date-picker-repeat-unit";
+  repeatUnit.textContent = "дн.";
+  repeatControls.append(repeatInput, repeatUnit);
+  repeatRow.append(repeatToggleLabel, repeatControls);
   const applyButton = document.createElement("button");
   applyButton.type = "button";
   applyButton.className = "date-picker-apply attach-btn";
@@ -1385,13 +1453,16 @@ function openAppDatePicker(
   // возможной потери фокуса WebView после редактирования поля времени.
   const applySelection = () => {
     const [pickedHour, pickedMinute] = readTime();
+    const repeatDays = repeatToggle.checked
+      ? Math.max(1, Math.min(3650, Math.trunc(Number(repeatInput.value) || 1)))
+      : undefined;
     onSelect(
       selectedYear,
       selectedMonth,
       selectedDay,
       pickedHour,
       pickedMinute,
-      Number(repeatSelect.value) || undefined
+      repeatDays
     );
     close();
   };
@@ -1401,6 +1472,11 @@ function openAppDatePicker(
     applySelection();
   });
   timeInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    applySelection();
+  });
+  repeatInput.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
     applySelection();
@@ -1459,6 +1535,7 @@ function CalChip(props: {
       }}
     >
       📅 {fmtChipDate(props.month, props.day, props.hour, props.minute)}
+      {fmtRepeatShort(props.repeatDays)}
     </button>
   );
 }
@@ -1468,10 +1545,17 @@ function UnifiedCheckbox(props: {
   onChange: () => void;
   className?: string;
   ariaLabel?: string;
+  disabled?: boolean;
+  title?: string;
 }) {
   return (
     <label
-      className={"app-check-wrap" + (props.className ? ` ${props.className}` : "")}
+      className={
+        "app-check-wrap" +
+        (props.className ? ` ${props.className}` : "") +
+        (props.disabled ? " aggregate-only" : "")
+      }
+      title={props.title}
       onMouseDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
     >
@@ -1479,6 +1563,7 @@ function UnifiedCheckbox(props: {
         className="app-check-input"
         type="checkbox"
         checked={props.checked}
+        disabled={props.disabled}
         aria-label={props.ariaLabel}
         onChange={props.onChange}
       />
@@ -2161,16 +2246,24 @@ function renderParas(
     // чекбокс — атомарный встроенный значок (пустой текст, рисуется через CSS)
     if (isTodo) {
       const cb = document.createElement("span");
+      const aggregateOnly = !!r && isRecurringReminder(r);
       cb.className =
         "todo-check-inline app-check-box inline-check" +
-        (l.checked ? " checked" : "");
+        (l.checked ? " checked" : "") +
+        (aggregateOnly ? " aggregate-only" : "");
       cb.contentEditable = "false";
-      cb.title = l.checked ? "Снять отметку" : "Отметить выполненным";
+      cb.title = aggregateOnly
+        ? "Итог серии: заверши отдельные повторы в календаре"
+        : l.checked
+        ? "Снять отметку"
+        : "Отметить выполненным";
+      if (aggregateOnly) cb.setAttribute("aria-disabled", "true");
       const lineId = l.id;
       cb.addEventListener("mousedown", (e) => e.stopPropagation());
       cb.addEventListener("click", (e) => {
         e.stopPropagation();
         e.preventDefault();
+        if (aggregateOnly) return;
         onToggleCheck(lineId);
       });
       span.appendChild(cb);
@@ -2182,8 +2275,12 @@ function renderParas(
       chip.className = "cal-chip-inline";
       chip.contentEditable = "false";
       chip.dataset.label =
-        "📅 " + fmtChipDate(r.month, r.day, r.hour, r.minute);
-      chip.title = "Нажми, чтобы изменить дату или время";
+        "📅 " +
+        fmtChipDate(r.month, r.day, r.hour, r.minute) +
+        fmtRepeatShort(r.repeatDays);
+      chip.title = r.repeatDays
+        ? `Повтор каждые ${r.repeatDays} дн. Нажми, чтобы изменить.`
+        : "Нажми, чтобы изменить дату или время";
       chip.addEventListener("mousedown", (e) => {
         e.stopPropagation();
         e.preventDefault();
@@ -4114,6 +4211,14 @@ function NoteEditor(props: {
                               className="todo-check-control"
                               checked={it.checked}
                               ariaLabel="Отметить пункт"
+                              disabled={
+                                !!linkedTodo && isRecurringReminder(linkedTodo)
+                              }
+                              title={
+                                linkedTodo && isRecurringReminder(linkedTodo)
+                                  ? "Итог серии: заверши отдельные повторы в календаре"
+                                  : undefined
+                              }
                               onChange={() => api.toggleTodo(id, b.id, it.id)}
                             />
                             <TodoInput
@@ -4225,6 +4330,14 @@ function NoteEditor(props: {
                           className="todo-check-control"
                           checked={it.checked}
                           ariaLabel="Отметить пункт"
+                          disabled={
+                            !!linkedTodo && isRecurringReminder(linkedTodo)
+                          }
+                          title={
+                            linkedTodo && isRecurringReminder(linkedTodo)
+                              ? "Итог серии: заверши отдельные повторы в календаре"
+                              : undefined
+                          }
                           onChange={() => api.toggleTodo(id, b.id, it.id)}
                         />
                         <TodoInput
@@ -4677,9 +4790,171 @@ type CalReminder = {
   createdAt?: number;
   manualOrder?: number;
   repeatDays?: number;
+  completedOccurrences?: string[];
   kind: "text" | "todo";
   done: boolean;
 };
+
+const CALENDAR_DAY_MS = 24 * 60 * 60 * 1000;
+
+function calendarDayNumber(year: number, month: number, day: number): number {
+  return Math.floor(Date.UTC(year, month, day) / CALENDAR_DAY_MS);
+}
+
+function isRecurringReminder(reminder: {
+  repeatDays?: number;
+}): boolean {
+  return Number.isInteger(reminder.repeatDays) && (reminder.repeatDays ?? 0) > 0;
+}
+
+function occurrenceIsCompleted(
+  reminder: { completedOccurrences?: string[] },
+  year: number,
+  month: number,
+  day: number
+): boolean {
+  return !!reminder.completedOccurrences?.includes(
+    occurrenceDateKey(year, month, day)
+  );
+}
+
+// Серия без даты окончания считается завершённой в заметке, когда закрыты
+// все её повторы с даты начала по сегодняшний день. В день следующего повтора
+// итоговый чекбокс снова станет активным, пока новый экземпляр не завершён.
+function allDueRecurringOccurrencesCompleted(
+  reminder: {
+    year: number;
+    month: number;
+    day: number;
+    repeatDays?: number;
+    completedOccurrences?: string[];
+  },
+  today = new Date()
+): boolean {
+  if (!isRecurringReminder(reminder)) return false;
+  const repeatDays = reminder.repeatDays as number;
+  const lastDueDifference =
+    calendarDayNumber(today.getFullYear(), today.getMonth(), today.getDate()) -
+    calendarDayNumber(reminder.year, reminder.month, reminder.day);
+  if (lastDueDifference < 0) return false;
+
+  const dueCount = Math.floor(lastDueDifference / repeatDays) + 1;
+  const completed = new Set(reminder.completedOccurrences ?? []);
+  let completedDueCount = 0;
+  for (const key of completed) {
+    const date = parseOccurrenceDateKey(key);
+    if (!date) continue;
+    const difference =
+      calendarDayNumber(date.year, date.month, date.day) -
+      calendarDayNumber(reminder.year, reminder.month, reminder.day);
+    if (
+      difference >= 0 &&
+      difference <= lastDueDifference &&
+      difference % repeatDays === 0
+    )
+      completedDueCount += 1;
+  }
+  return completedDueCount >= dueCount;
+}
+
+function reminderOccursOnDate(
+  reminder: CalReminder,
+  year: number,
+  month: number,
+  day: number
+): boolean {
+  const difference =
+    calendarDayNumber(year, month, day) -
+    calendarDayNumber(reminder.year, reminder.month, reminder.day);
+  if (difference < 0) return false;
+  if (difference === 0) return true;
+  const repeatDays = reminder.repeatDays;
+  return (
+    Number.isInteger(repeatDays) &&
+    (repeatDays ?? 0) > 0 &&
+    difference % (repeatDays as number) === 0
+  );
+}
+
+function calendarItemsForDate(
+  reminders: CalReminder[],
+  year: number,
+  month: number,
+  day: number
+): CalReminder[] {
+  return reminders
+    .filter((reminder) => reminderOccursOnDate(reminder, year, month, day))
+    .map((reminder) => {
+      const occurrence =
+        reminder.year === year && reminder.month === month && reminder.day === day
+          ? reminder
+          : { ...reminder, year, month, day, manualOrder: undefined };
+      return isRecurringReminder(reminder)
+        ? {
+            ...occurrence,
+            done: occurrenceIsCompleted(reminder, year, month, day),
+          }
+        : occurrence;
+    });
+}
+
+function calendarOccurrenceKey(reminder: CalReminder): string {
+  return `${reminder.id}:${reminder.year}-${reminder.month}-${reminder.day}`;
+}
+
+function latestDueOccurrence(
+  reminder: CalReminder,
+  nowMs: number
+): CalReminder | null {
+  if (typeof reminder.hour !== "number" || typeof reminder.minute !== "number")
+    return null;
+
+  const repeatDays =
+    Number.isInteger(reminder.repeatDays) && (reminder.repeatDays ?? 0) > 0
+      ? (reminder.repeatDays as number)
+      : null;
+  let occurrenceIndex = 0;
+  if (repeatDays) {
+    const now = new Date(nowMs);
+    const difference =
+      calendarDayNumber(now.getFullYear(), now.getMonth(), now.getDate()) -
+      calendarDayNumber(reminder.year, reminder.month, reminder.day);
+    if (difference < 0) return null;
+    occurrenceIndex = Math.floor(difference / repeatDays);
+  }
+
+  const occurrenceDate = new Date(
+    reminder.year,
+    reminder.month,
+    reminder.day + occurrenceIndex * (repeatDays ?? 0),
+    reminder.hour,
+    reminder.minute,
+    0,
+    0
+  );
+  if (occurrenceDate.getTime() > nowMs) {
+    if (!repeatDays || occurrenceIndex === 0) return null;
+    occurrenceDate.setDate(occurrenceDate.getDate() - repeatDays);
+  }
+
+  const occurrence = {
+    ...reminder,
+    year: occurrenceDate.getFullYear(),
+    month: occurrenceDate.getMonth(),
+    day: occurrenceDate.getDate(),
+  };
+  return repeatDays
+    ? {
+        ...occurrence,
+        done: occurrenceIsCompleted(
+          reminder,
+          occurrence.year,
+          occurrence.month,
+          occurrence.day
+        ),
+      }
+    : occurrence;
+}
 
 function orderCalendarDayItems<
   T extends {
@@ -4725,7 +5000,12 @@ function CalendarView(props: {
   reminders: CalReminder[];
   hints: boolean;
   onOpen: (noteId: string) => void;
-  onToggle: (id: string) => void;
+  onToggle: (
+    id: string,
+    year: number,
+    month: number,
+    day: number
+  ) => void;
   onDelete: (id: string) => void;
   noteTitles: Map<string, string>;
   onChangeDate: (
@@ -4915,8 +5195,8 @@ function CalendarView(props: {
       const nowMs = Date.now();
       if (nowMs - lastWheelShiftRef.current < 260) return;
       lastWheelShiftRef.current = nowMs;
-      // Колесо вверх (delta < 0) листает вправо, вниз — влево.
-      shiftFromInput(delta > 0 ? -1 : 1);
+      // Колесо вниз листает вправо (вперёд), вверх — влево (назад).
+      shiftFromInput(delta > 0 ? 1 : -1);
     };
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("wheel", onWheel, { capture: true, passive: false });
@@ -5161,11 +5441,11 @@ function CalendarView(props: {
   // Подробный вид одного дня: открывается кликом по пустому месту дня.
   if (openDay) {
     const dayItems = orderCalendarDayItems(
-      reminders.filter(
-        (r) =>
-          r.year === openDay.year &&
-          r.month === openDay.month &&
-          r.day === openDay.day
+      calendarItemsForDate(
+        reminders,
+        openDay.year,
+        openDay.month,
+        openDay.day
       )
     );
     return (
@@ -5196,7 +5476,7 @@ function CalendarView(props: {
             const time = fmtReminderTime(r.hour, r.minute);
             return (
               <div
-                key={r.id}
+                key={calendarOccurrenceKey(r)}
                 data-reminder-id={r.id}
                 className={
                   "cal-day-item" +
@@ -5211,7 +5491,7 @@ function CalendarView(props: {
               >
                 <div
                   className="cal-day-drag-handle"
-                  title={tip("Перетащить напоминание")}
+                  title={tip(r.repeatDays ? "Перетащить серию напоминаний" : "Перетащить напоминание")}
                   onMouseDown={(event) => startDayItemDrag(event, r.id)}
                 >
                   ⠿
@@ -5221,7 +5501,7 @@ function CalendarView(props: {
                   className="cal-event-check cal-day-check"
                   checked={r.done}
                   aria-label="Отметить напоминание"
-                  onChange={() => onToggle(r.id)}
+                  onChange={() => onToggle(r.id, r.year, r.month, r.day)}
                 />
                 <button
                   type="button"
@@ -5236,16 +5516,29 @@ function CalendarView(props: {
                         day: r.day,
                         hour: r.hour ?? null,
                         minute: r.minute ?? null,
+                        repeatDays: r.repeatDays,
                       },
-                      (year, month, day, hour, minute) =>
-                        onChangeDate(r.id, year, month, day, hour, minute)
+                      (year, month, day, hour, minute, repeatDays) =>
+                        onChangeDate(
+                          r.id,
+                          year,
+                          month,
+                          day,
+                          hour,
+                          minute,
+                          repeatDays
+                        )
                     )
                   }
                 >
                   {time ?? "Весь день"}
                 </button>
                 <div className="cal-day-body">
-                  <div className="cal-day-text">{r.text || "Напоминание"}</div>
+                  <div className="cal-day-text">
+                    {r.repeatDays ? "↻ " : ""}
+                    {r.text || "Напоминание"}
+                    {fmtRepeatShort(r.repeatDays)}
+                  </div>
                   <button
                     type="button"
                     className="cal-day-note attach-btn"
@@ -5258,7 +5551,7 @@ function CalendarView(props: {
                 </div>
                 <button
                   className="cal-event-del"
-                  title={tip("Удалить напоминание")}
+                  title={tip(r.repeatDays ? "Удалить всю серию" : "Удалить напоминание")}
                   onClick={() => onDelete(r.id)}
                 >
                   ✕
@@ -5322,10 +5615,7 @@ function CalendarView(props: {
       <div className="cal-grid cal-days">
         {cells.map((c) => {
           const dayReminders = orderCalendarDayItems(
-            reminders.filter(
-              (r) =>
-                r.year === c.year && r.month === c.month && r.day === c.day
-            )
+            calendarItemsForDate(reminders, c.year, c.month, c.day)
           );
           return (
             <div
@@ -5365,7 +5655,7 @@ function CalendarView(props: {
                       dropOrderHint.targetId === r.id &&
                       dropOrderHint.position === "after";
                     return (
-                    <Fragment key={r.id}>
+                    <Fragment key={calendarOccurrenceKey(r)}>
                       {showBefore && (
                         <div className="cal-drop-slot">Переместить сюда</div>
                       )}
@@ -5376,7 +5666,12 @@ function CalendarView(props: {
                         (dragRid === r.id ? " dragging" : "")
                       }
                       data-reminder-id={r.id}
-                      title={r.text || "Напоминание"}
+                      title={
+                        (r.text || "Напоминание") +
+                        (r.repeatDays
+                          ? ` — повтор каждые ${r.repeatDays} дн.`
+                          : "")
+                      }
                       draggable={false}
                       onMouseDown={(e) => startCalendarMouseDrag(e, r.id)}
                     >
@@ -5387,7 +5682,7 @@ function CalendarView(props: {
                         aria-label="Отметить напоминание"
                         onClick={(e) => e.stopPropagation()}
                         onMouseDown={(e) => e.stopPropagation()}
-                        onChange={() => onToggle(r.id)}
+                        onChange={() => onToggle(r.id, r.year, r.month, r.day)}
                       />
                       <span
                         className="cal-event-text"
@@ -5401,6 +5696,7 @@ function CalendarView(props: {
                           onOpen(r.noteId);
                         }}
                       >
+                        {r.repeatDays ? "↻ " : ""}
                         {fmtReminderTime(r.hour, r.minute)
                           ? `${fmtReminderTime(r.hour, r.minute)} ${
                               r.text || "Напоминание"
@@ -5409,7 +5705,7 @@ function CalendarView(props: {
                       </span>
                       <button
                         className="cal-event-del"
-                        title={tip("Удалить напоминание")}
+                        title={tip(r.repeatDays ? "Удалить всю серию" : "Удалить напоминание")}
                         onClick={(e) => {
                           e.stopPropagation();
                           onDelete(r.id);
@@ -5457,6 +5753,7 @@ function App() {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [theme, setTheme] = useState<Theme>("system");
   const maxBtnRef = useRef<HTMLButtonElement>(null);
+  const [windowMaximized, setWindowMaximized] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [startupEnabled, setStartupEnabled] = useState(false);
   const [startupBusy, setStartupBusy] = useState(false);
@@ -5514,6 +5811,10 @@ function App() {
   );
   const [dragItemId, setDragItemId] = useState<string | null>(null);
   const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [todayKey, setTodayKey] = useState(() => {
+    const now = new Date();
+    return occurrenceDateKey(now.getFullYear(), now.getMonth(), now.getDate());
+  });
   // счётчик откатов: меняется при отмене/повторе, чтобы пересобрать редактор
   const [restoreTick, setRestoreTick] = useState(0);
   // поиск заметок по названию в левой панели
@@ -5562,6 +5863,94 @@ function App() {
     })()
   );
   const deletionQueueStartedRef = useRef(false);
+
+  // В полночь появляется новый экземпляр повторения. Обновляем дневной ключ,
+  // чтобы календарь и итоговый чекбокс в заметке пересчитались без перезапуска.
+  useEffect(() => {
+    const refreshToday = () => {
+      const now = new Date();
+      setTodayKey(
+        occurrenceDateKey(now.getFullYear(), now.getMonth(), now.getDate())
+      );
+    };
+    const timer = window.setInterval(refreshToday, 60_000);
+    window.addEventListener("focus", refreshToday);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshToday);
+    };
+  }, []);
+
+  // Чекбокс связанной строки/задачи — итог серии, а не отдельного дня.
+  // Для бесконечной серии учитываются все наступившие повторы до сегодня.
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    const aggregateByReminder = new Map<string, boolean>();
+    for (const reminder of reminders)
+      if (isRecurringReminder(reminder))
+        aggregateByReminder.set(
+          reminder.id,
+          allDueRecurringOccurrencesCompleted(reminder)
+        );
+    if (aggregateByReminder.size === 0) return;
+
+    setNotes((currentNotes) => {
+      let changed = false;
+      const nextNotes = currentNotes.map((note) => {
+        let noteChanged = false;
+        const blocks = note.blocks.map((block) => {
+          if (block.type === "text") {
+            let blockChanged = false;
+            const lines = block.lines.map((line) => {
+              const aggregate = line.calendarId
+                ? aggregateByReminder.get(line.calendarId)
+                : undefined;
+              if (
+                aggregate === undefined ||
+                line.checked === undefined ||
+                line.checked === aggregate
+              )
+                return line;
+              blockChanged = true;
+              return { ...line, checked: aggregate };
+            });
+            const todos = block.todos?.map((item) => {
+              const aggregate = item.calendarId
+                ? aggregateByReminder.get(item.calendarId)
+                : undefined;
+              if (aggregate === undefined || item.checked === aggregate)
+                return item;
+              blockChanged = true;
+              return { ...item, checked: aggregate };
+            });
+            if (!blockChanged) return block;
+            noteChanged = true;
+            return { ...block, lines, todos };
+          }
+          if (block.type === "todo") {
+            let blockChanged = false;
+            const items = block.items.map((item) => {
+              const aggregate = item.calendarId
+                ? aggregateByReminder.get(item.calendarId)
+                : undefined;
+              if (aggregate === undefined || item.checked === aggregate)
+                return item;
+              blockChanged = true;
+              return { ...item, checked: aggregate };
+            });
+            if (!blockChanged) return block;
+            noteChanged = true;
+            return { ...block, items };
+          }
+          return block;
+        });
+        if (!noteChanged) return note;
+        changed = true;
+        return { ...note, blocks };
+      });
+      return changed ? nextNotes : currentNotes;
+    });
+  }, [reminders, todayKey]);
 
   // ---- история изменений: отмена (Ctrl+Z) и повтор (Ctrl+Y) ----
   type HistorySnap = {
@@ -6226,6 +6615,29 @@ function App() {
     };
   }, []);
 
+  // У frameless-окна развёрнутая Windows-рамка выходит за рабочую область.
+  // Класс компенсирует невидимую resize-рамку, чтобы кнопки title-bar всегда
+  // оставались полностью внутри экрана.
+  useEffect(() => {
+    let disposed = false;
+    const syncMaximized = () => {
+      void getCurrentWindow()
+        .isMaximized()
+        .then((maximized) => {
+          if (!disposed) setWindowMaximized(maximized);
+        })
+        .catch(() => {
+          if (!disposed) setWindowMaximized(false);
+        });
+    };
+    syncMaximized();
+    window.addEventListener("resize", syncMaximized);
+    return () => {
+      disposed = true;
+      window.removeEventListener("resize", syncMaximized);
+    };
+  }, []);
+
   // Размер сохраняем при изменении и перед закрытием, чтобы не терять
   // последние границы окна даже при быстром выходе.
   useEffect(() => {
@@ -6329,10 +6741,18 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let disposed = false;
     void invoke<boolean>("startup_is_enabled")
-      .then(setStartupEnabled)
-      .catch(() => setStartupEnabled(false));
-  }, []);
+      .then((enabled) => {
+        if (!disposed) setStartupEnabled(enabled);
+      })
+      .catch(() => {
+        if (!disposed) setStartupEnabled(false);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [settingsOpen]);
 
   async function toggleStartup() {
     if (startupBusy) return;
@@ -6340,7 +6760,7 @@ function App() {
     setStartupBusy(true);
     try {
       await invoke("set_startup_enabled", { enabled: next });
-      setStartupEnabled(next);
+      setStartupEnabled(await invoke<boolean>("startup_is_enabled"));
     } catch (error) {
       console.error("Не удалось изменить автозапуск:", error);
       alert("Не удалось изменить автозапуск.");
@@ -6452,7 +6872,10 @@ function App() {
   const calReminders = useMemo<CalReminder[]>(() => {
     return reminders.map((r) => {
       const kind = r.kind ?? "text";
-      let done = !!r.done;
+      const recurring = isRecurringReminder(r);
+      let done = recurring
+        ? allDueRecurringOccurrencesCompleted(r)
+        : !!r.done;
       let text = r.text;
       const note = notes.find((n) => n.id === r.noteId);
       if (kind === "todo") {
@@ -6467,7 +6890,7 @@ function App() {
           }
         }
         if (found) {
-          done = found.checked;
+          if (!recurring) done = found.checked;
           text = found.text;
         }
       } else {
@@ -6481,7 +6904,8 @@ function App() {
         if (foundLine) {
           text = foundLine.text;
           // строка-чекбокс: «выполнено» берём из самой галочки
-          if (foundLine.checked !== undefined) done = foundLine.checked;
+          if (!recurring && foundLine.checked !== undefined)
+            done = foundLine.checked;
         }
       }
       return {
@@ -6496,11 +6920,12 @@ function App() {
         createdAt: r.createdAt,
         manualOrder: r.manualOrder,
         repeatDays: r.repeatDays,
+        completedOccurrences: r.completedOccurrences,
         kind,
         done,
       };
     });
-  }, [reminders, notes]);
+  }, [reminders, notes, todayKey]);
 
   // ---- вкладки ----
   function scrollTabs(dir: -1 | 1) {
@@ -6516,11 +6941,12 @@ function App() {
     const check = () => {
       const nowMs = Date.now();
       const due: CalReminder[] = [];
-      for (const r of calReminders) {
-        if (r.done) continue;
-        const at = reminderTimestamp(r);
-        if (at === null || nowMs < at) continue;
-        const key = `${r.id}:${at}`;
+      for (const baseReminder of calReminders) {
+        const occurrence = latestDueOccurrence(baseReminder, nowMs);
+        if (!occurrence || occurrence.done) continue;
+        const at = reminderTimestamp(occurrence);
+        if (at === null) continue;
+        const key = `${baseReminder.id}:${at}`;
         if (firedAlertsRef.current.has(key)) continue;
         // совсем старые напоминания не всплывают при запуске
         if (nowMs - at > 24 * 60 * 60 * 1000) {
@@ -6528,20 +6954,9 @@ function App() {
           continue;
         }
         firedAlertsRef.current.add(key);
-        due.push(r);
+        due.push(occurrence);
       }
       if (!due.length) return;
-      const recurring = due.filter((item) => item.repeatDays && item.repeatDays > 0);
-      if (recurring.length) {
-        const nextById = new Map(recurring.map((item) => {
-          const next = new Date(item.year, item.month, item.day + (item.repeatDays ?? 0));
-          return [item.id, next] as const;
-        }));
-        setReminders((prev) => prev.map((item) => {
-          const next = nextById.get(item.id);
-          return next ? { ...item, year: next.getFullYear(), month: next.getMonth(), day: next.getDate(), done: false } : item;
-        }));
-      }
       setAlerts((prev) => [
         ...prev.filter((item) => !due.some((d) => d.id === item.id)),
         ...due,
@@ -6614,7 +7029,13 @@ function App() {
         return;
       }
       if (action === "done") {
-        toggleReminderDone(id);
+        const alert = alerts.find((item) => item.id === id);
+        toggleReminderDone(
+          id,
+          alert?.year,
+          alert?.month,
+          alert?.day
+        );
         dismissAlert(id);
       }
     }).then((stop) => {
@@ -6625,7 +7046,7 @@ function App() {
       disposed = true;
       unlisten?.();
     };
-  }, [reminders, notes]);
+  }, [reminders, notes, alerts]);
 
   function swapTabs(a: string, b: string) {
     setOpenTabs((prev) => {
@@ -6807,9 +7228,61 @@ function App() {
     if (activeId && toRemove.has(activeId)) setActiveId(remaining[0] ?? null);
   }
 
-  function toggleReminderDone(id: string) {
+  function toggleReminderDone(
+    id: string,
+    occurrenceYear?: number,
+    occurrenceMonth?: number,
+    occurrenceDay?: number
+  ) {
     const r = reminders.find((x) => x.id === id);
     if (!r) return;
+
+    if (isRecurringReminder(r)) {
+      let year = occurrenceYear;
+      let month = occurrenceMonth;
+      let day = occurrenceDay;
+      if (
+        !Number.isInteger(year) ||
+        !Number.isInteger(month) ||
+        !Number.isInteger(day)
+      ) {
+        const calendarReminder = calReminders.find((item) => item.id === id);
+        const due = calendarReminder
+          ? latestDueOccurrence(calendarReminder, Date.now())
+          : null;
+        year = due?.year ?? r.year;
+        month = due?.month ?? r.month;
+        day = due?.day ?? r.day;
+      }
+      const occurrenceKey = occurrenceDateKey(
+        year as number,
+        month as number,
+        day as number
+      );
+      markHistoryBoundary();
+      setReminders((prev) =>
+        prev.map((item) => {
+          if (item.id !== id) return item;
+          const completed = new Set(item.completedOccurrences ?? []);
+          if (completed.has(occurrenceKey)) completed.delete(occurrenceKey);
+          else completed.add(occurrenceKey);
+          const completedOccurrences = [...completed].sort();
+          const updated: Reminder = {
+            ...item,
+            completedOccurrences:
+              completedOccurrences.length > 0
+                ? completedOccurrences
+                : undefined,
+          };
+          return {
+            ...updated,
+            done: allDueRecurringOccurrencesCompleted(updated),
+          };
+        })
+      );
+      return;
+    }
+
     if ((r.kind ?? "text") === "todo") {
       if (r.blockId && r.itemId) toggleTodo(r.noteId, r.blockId, r.itemId);
       return;
@@ -6930,6 +7403,10 @@ function App() {
         year,
         month,
         day,
+        completedOccurrences: sameDate
+          ? source.completedOccurrences
+          : undefined,
+        done: sameDate ? source.done : false,
         manualOrder: sameDate ? source.manualOrder : undefined,
       };
       let destinationInsert = destination.length;
@@ -7822,8 +8299,18 @@ function App() {
     blockId: string,
     lines: TextLine[]
   ) {
+    const reminderById = new Map(reminders.map((item) => [item.id, item]));
+    const normalizedLines = lines.map((line) => {
+      if (!line.calendarId || line.checked === undefined) return line;
+      const reminder = reminderById.get(line.calendarId);
+      if (!reminder || !isRecurringReminder(reminder)) return line;
+      const aggregate = allDueRecurringOccurrencesCompleted(reminder);
+      return line.checked === aggregate
+        ? line
+        : { ...line, checked: aggregate };
+    });
     const doneByReminder = new Map<string, boolean>();
-    for (const line of lines)
+    for (const line of normalizedLines)
       if (line.calendarId && line.checked !== undefined)
         doneByReminder.set(line.calendarId, line.checked);
     if (doneByReminder.size > 0)
@@ -7831,7 +8318,12 @@ function App() {
         let changed = false;
         const next = prev.map((reminder) => {
           const done = doneByReminder.get(reminder.id);
-          if (done === undefined || reminder.done === done) return reminder;
+          if (
+            done === undefined ||
+            isRecurringReminder(reminder) ||
+            reminder.done === done
+          )
+            return reminder;
           changed = true;
           return { ...reminder, done };
         });
@@ -7839,7 +8331,9 @@ function App() {
       });
     updateBlocks(noteId, (blocks) =>
       blocks.map((b) =>
-        b.id === blockId && b.type === "text" ? { ...b, lines } : b
+        b.id === blockId && b.type === "text"
+          ? { ...b, lines: normalizedLines }
+          : b
       )
     );
   }
@@ -7886,6 +8380,22 @@ function App() {
   }
 
   function toggleTodo(noteId: string, blockId: string, itemId: string) {
+    const block = notes
+      .find((note) => note.id === noteId)
+      ?.blocks.find((item) => item.id === blockId);
+    const todo =
+      block?.type === "todo"
+        ? block.items.find((item) => item.id === itemId)
+        : block?.type === "text"
+        ? block.todos?.find((item) => item.id === itemId)
+        : undefined;
+    const linkedReminder = todo?.calendarId
+      ? reminders.find((item) => item.id === todo.calendarId)
+      : undefined;
+    // У повторяющейся задачи этот чекбокс является итогом серии и меняется
+    // только после завершения отдельных дат в календаре.
+    if (linkedReminder && isRecurringReminder(linkedReminder)) return;
+
     updateBlocks(noteId, (blocks) =>
       blocks.map((b) => {
         if (b.id !== blockId) return b;
@@ -8881,21 +9391,32 @@ function App() {
     setReminders((prev) =>
       prev.map((r) =>
         r.id === id
-          ? {
-              ...r,
-              year,
-              month,
-              day,
-              hour,
-              minute,
-              repeatDays,
-              // При переносе в другой день ручной индекс сбрасывается.
-              // Если новый день уже перемешан, undefined ставит элемент в конец.
-              manualOrder:
-                r.year === year && r.month === month && r.day === day
-                  ? r.manualOrder
-                  : undefined,
-            }
+          ? (() => {
+              const scheduleChanged =
+                r.year !== year ||
+                r.month !== month ||
+                r.day !== day ||
+                r.repeatDays !== repeatDays;
+              return {
+                ...r,
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                repeatDays,
+                completedOccurrences: scheduleChanged
+                  ? undefined
+                  : r.completedOccurrences,
+                done: scheduleChanged ? false : r.done,
+                // При переносе в другой день ручной индекс сбрасывается.
+                // Если новый день уже перемешан, undefined ставит элемент в конец.
+                manualOrder:
+                  r.year === year && r.month === month && r.day === day
+                    ? r.manualOrder
+                    : undefined,
+              };
+            })()
           : r
       )
     );
@@ -9130,7 +9651,9 @@ function App() {
 
   if (locked) {
     return (
-      <div className="app lock-app">
+      <div
+        className={"app lock-app" + (windowMaximized ? " window-maximized" : "")}
+      >
         <div className="resize-handle resize-n" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); void getCurrentWindow().startResizeDragging("North"); }} />
         <div className="resize-handle resize-s" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); void getCurrentWindow().startResizeDragging("South"); }} />
         <div className="resize-handle resize-w" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); void getCurrentWindow().startResizeDragging("West"); }} />
@@ -9216,7 +9739,7 @@ function App() {
   );
 
   return (
-    <div className="app">
+    <div className={"app" + (windowMaximized ? " window-maximized" : "")}>
       <div className="resize-handle resize-n" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); void getCurrentWindow().startResizeDragging("North"); }} />
       <div className="resize-handle resize-s" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); void getCurrentWindow().startResizeDragging("South"); }} />
       <div className="resize-handle resize-w" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); void getCurrentWindow().startResizeDragging("West"); }} />

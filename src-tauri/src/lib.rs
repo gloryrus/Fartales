@@ -325,6 +325,134 @@ fn allow_storage_path(app: tauri::AppHandle, path: String) -> Result<(), String>
 }
 
 #[cfg(target_os = "windows")]
+const STARTUP_RUN_KEY: &str =
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const STARTUP_APPROVED_KEY: &str =
+    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+#[cfg(target_os = "windows")]
+const STARTUP_VALUE_NAME: &str = "Fartales";
+
+#[cfg(target_os = "windows")]
+fn reg_command() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+
+    let mut command = std::process::Command::new("reg.exe");
+    // Не показываем консольное окно при работе из GUI-приложения.
+    command.creation_flags(0x0800_0000);
+    command
+}
+
+#[cfg(target_os = "windows")]
+fn registry_value_exists(key: &str, value_name: &str) -> Result<bool, String> {
+    let output = reg_command()
+        .args(["query", key, "/v", value_name])
+        .output()
+        .map_err(|error| error.to_string())?;
+    Ok(output.status.success())
+}
+
+#[cfg(target_os = "windows")]
+fn startup_disabled_in_task_manager() -> Result<bool, String> {
+    let output = reg_command()
+        .args(["query", STARTUP_APPROVED_KEY, "/v", STARTUP_VALUE_NAME])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Ok(false);
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let state = text
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(STARTUP_VALUE_NAME))
+        .and_then(|line| line.split_whitespace().last())
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    // 03 — отключено пользователем, 07 — отключено политикой Windows.
+    Ok(state.starts_with("03") || state.starts_with("07"))
+}
+
+#[cfg(target_os = "windows")]
+fn clear_startup_approval() {
+    let _ = reg_command()
+        .args([
+            "delete",
+            STARTUP_APPROVED_KEY,
+            "/v",
+            STARTUP_VALUE_NAME,
+            "/f",
+        ])
+        .output();
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn startup_is_enabled() -> Result<bool, String> {
+    if !registry_value_exists(STARTUP_RUN_KEY, STARTUP_VALUE_NAME)? {
+        return Ok(false);
+    }
+    Ok(!startup_disabled_in_task_manager()?)
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn startup_is_enabled() -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn set_startup_enabled(enabled: bool) -> Result<(), String> {
+    if enabled {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let command_line = format!("\"{}\" --startup", executable.display());
+        let output = reg_command()
+            .arg("add")
+            .arg(STARTUP_RUN_KEY)
+            .arg("/v")
+            .arg(STARTUP_VALUE_NAME)
+            .arg("/t")
+            .arg("REG_SZ")
+            .arg("/d")
+            .arg(command_line)
+            .arg("/f")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        // Если пользователь раньше отключил запись в Диспетчере задач,
+        // удаляем флаг StartupApproved, чтобы кнопка приложения включала её снова.
+        clear_startup_approval();
+    } else {
+        if registry_value_exists(STARTUP_RUN_KEY, STARTUP_VALUE_NAME)? {
+            let output = reg_command()
+                .args([
+                    "delete",
+                    STARTUP_RUN_KEY,
+                    "/v",
+                    STARTUP_VALUE_NAME,
+                    "/f",
+                ])
+                .output()
+                .map_err(|error| error.to_string())?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+            }
+        }
+        clear_startup_approval();
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn set_startup_enabled(_enabled: bool) -> Result<(), String> {
+    Err("Автозапуск поддерживается только в Windows".to_string())
+}
+
+#[cfg(target_os = "windows")]
 fn ensure_single_instance() -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -352,10 +480,18 @@ fn ensure_single_instance() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    if !ensure_single_instance() {
+        return;
+    }
+
+    let launched_from_startup =
+        std::env::args_os().any(|arg| arg == std::ffi::OsStr::new("--startup"));
+
     tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_resizable(true);
                 let _ = window.set_maximizable(true);
@@ -374,6 +510,12 @@ pub fn run() {
                 #[cfg(target_os = "windows")]
                 if let Ok(hwnd) = window.hwnd() {
                     win_snap::install(hwnd.0 as isize);
+                }
+
+                // Автозагрузка запускает приложение сразу в трей, обычный
+                // ручной запуск по-прежнему показывает главное окно.
+                if launched_from_startup {
+                    let _ = window.hide();
                 }
             }
 
@@ -433,7 +575,9 @@ pub fn run() {
             show_main_window,
             hide_main_window,
             show_notification_window,
-            hide_notification_window
+            hide_notification_window,
+            startup_is_enabled,
+            set_startup_enabled
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
